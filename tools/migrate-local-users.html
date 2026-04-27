@@ -1,0 +1,80 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Migrate local users → Server</title>
+  <style>body{font-family:system-ui,Segoe UI,Roboto,Arial;background:#0f1218;color:#e6eef8;padding:20px}pre{background:#071019;padding:12px;border-radius:8px;overflow:auto}button{padding:10px 14px;border-radius:8px;border:none;background:#3b82f6;color:#fff;cursor:pointer}</style>
+</head>
+<body>
+  <h2>Migrate local users to server (admin)</h2>
+  <p>This small helper reads your browser's localStorage keys used by MBI oppertunities hub (prefix <code>ohub_</code>) and attempts to import users into the server via <code>/api/import-user</code>. You must be logged in as an Admin in the same browser (so your auth token is available in localStorage as <code>ohub_authToken</code>).</p>
+
+  <div style="margin:16px 0;"><strong>Local keys read:</strong> <code>ohub_users</code>, <code>ohub_pendingUsers</code></div>
+
+  <div style="display:flex;gap:8px;align-items:center">
+    <button id="btnScan">Scan local users</button>
+    <button id="btnMigrate" disabled>Import all to server</button>
+  </div>
+
+  <h3>Log</h3>
+  <pre id="log" style="height:320px"></pre>
+
+  <script>
+    const logEl = document.getElementById('log');
+    function log(msg){ logEl.textContent += '\n' + msg; logEl.scrollTop = logEl.scrollHeight; }
+
+    function readLocal(){
+      const usersRaw = localStorage.getItem('ohub_users');
+      const pendingRaw = localStorage.getItem('ohub_pendingUsers');
+      let users = [];
+      let pending = [];
+      try{ users = usersRaw ? JSON.parse(usersRaw) : []; }catch(e){ log('Failed to parse ohub_users: '+e.message); }
+      try{ pending = pendingRaw ? JSON.parse(pendingRaw) : []; }catch(e){ log('Failed to parse ohub_pendingUsers: '+e.message); }
+      return { users, pending };
+    }
+
+    document.getElementById('btnScan').addEventListener('click', () => {
+      log('Scanning localStorage...');
+      const { users, pending } = readLocal();
+      log('Found users: ' + users.length + ', pending: ' + pending.length);
+      document.getElementById('btnMigrate').disabled = (users.length===0 && pending.length===0);
+    });
+
+    document.getElementById('btnMigrate').addEventListener('click', async () => {
+      const token = localStorage.getItem('ohub_authToken') || prompt('Enter admin token (ohub_authToken)');
+      if (!token) { log('No token provided. Aborting.'); return; }
+      const { users, pending } = readLocal();
+      const all = [];
+      users.forEach(u=> all.push({...u, _source:'users'}));
+      pending.forEach(u=> all.push({...u, _source:'pending'}));
+      if (all.length===0) { log('Nothing to migrate'); return; }
+      log('Starting import of ' + all.length + ' users...');
+      for (let i=0;i<all.length;i++){
+        const u = all[i];
+        const payload = {
+          name: u.name,
+          email: (u.email||'').toLowerCase(),
+          password: u.password || (u.pass || ('Migrate'+Math.random().toString(36).slice(2,8))),
+          phone: u.phone||'', role: u.role||'executive', dept: u.dept||'',
+          status: (u.status==='active'?'active':(u._source==='pending'?'pending':u.status||'pending')),
+          avatar: u.avatar || undefined, color: u.color || undefined
+        };
+        try{
+          log('Importing '+payload.email+' ...');
+          const r = await fetch('/api/import-user', { method:'POST', headers: { 'Content-Type':'application/json', 'Authorization':'Bearer '+token }, body: JSON.stringify(payload) });
+          const data = await r.json();
+          if (r.ok) {
+            log('✔ Imported: '+payload.email+' as '+data.user.id);
+          } else {
+            log('✖ Failed ('+r.status+'): '+ (data.error || data.message || JSON.stringify(data)) );
+          }
+        } catch (e) {
+          log('✖ Network error importing '+payload.email+': '+e.message);
+        }
+      }
+      log('Done.');
+    });
+  </script>
+</body>
+</html>
